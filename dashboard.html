@@ -34,7 +34,7 @@ h2{font-size:16px;margin:0 0 10px}
 </style>
 </head>
 <body>
-<header><img src="logo-long.png" alt="Tavolino"><span class="t">Manager Dashboard</span><button class="sec" id="out" style="display:none">Log out</button></header>
+<header><img src="logo-long.png" alt="Tavolino"><span class="t" id="who">Manager Dashboard</span><button class="sec" id="out" style="display:none">Log out</button></header>
 <main>
 <div id="login" class="card"><h2>Manager login</h2>
 <input id="em" type="email" placeholder="Email" autocomplete="username"><input id="pw" type="password" placeholder="Password" autocomplete="current-password">
@@ -142,6 +142,7 @@ function render(){
   $('#picks').innerHTML=comp.picks.length?`<table><tr><th>Pick Number</th><th>Staff Name</th><th class="n">Total Mins</th><th>Date</th></tr>${comp.picks.map(p=>`<tr><td>${esc(p.pick)}</td><td>${esc(p.user)}</td><td class="n">${mins(p.ms)}</td><td>${p.date}</td></tr>`).join('')}</table>`:'<p class="muted">No finished picks in this range.</p>';
 }
 function showApp(){
+  if(CFG.managerName)$('#who').textContent='Manager Dashboard · '+CFG.managerName;
   $('#login').style.display='none';$('#app').style.display='';$('#out').style.display='';
   const d=new Date();$('#t').value=dateStr(d);$('#f').value=dateStr(new Date(d-6*864e5));load();setInterval(load,60000);
 }

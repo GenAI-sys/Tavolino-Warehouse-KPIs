@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tavolino Warehouse KPIs - Manager Dashboard</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="config.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,Roboto,Arial,sans-serif;background:#f1f5f4;color:#0f172a;font-size:15px}
+header{background:#16a34a;color:#fff;padding:10px 20px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+header img{height:36px;display:block}
+header .t{font-weight:600}
+main{max-width:1200px;margin:0 auto;padding:16px}
+button{font:inherit;border:0;border-radius:8px;padding:9px 14px;background:#15803d;color:#fff;font-weight:600;cursor:pointer}
+button.sec{background:#e2e8f0;color:#0f172a}
+input,select{font:inherit;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;background:#fff}
+.card{background:#fff;border-radius:12px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 2px #0001}
+.bar{display:flex;gap:10px;flex-wrap:wrap;align-items:end}
+.bar label{display:flex;flex-direction:column;font-size:12px;color:#64748b;gap:3px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:14px}
+.tile{background:#fff;border-radius:12px;padding:14px 16px;box-shadow:0 1px 2px #0001}
+.tile .v{font-size:28px;font-weight:700;color:#15803d}.tile .l{font-size:13px;color:#64748b}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}@media(max-width:850px){.cols{grid-template-columns:1fr}}
+table{width:100%;border-collapse:collapse}th,td{padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:left}
+th{font-size:12px;color:#64748b;text-transform:uppercase;letter-spacing:.04em;position:sticky;top:0;background:#fff}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+h2{font-size:16px;margin:0 0 10px}
+.scroll{max-height:360px;overflow:auto}
+.muted{color:#64748b;font-size:13px}.err{color:#b91c1c}
+.barrow{display:flex;align-items:center;gap:8px;margin:5px 0}.barrow .nm{width:140px;font-size:13px}.barrow .b{height:16px;background:#16a34a;border-radius:4px;min-width:2px}.barrow .v{font-size:13px;color:#475569}
+#login{max-width:340px;margin:60px auto}#login input{width:100%;margin-bottom:10px}
+</style>
+</head>
+<body>
+<header><img src="logo-long.png" alt="Tavolino"><span class="t">Manager Dashboard</span><button class="sec" id="out" style="display:none">Log out</button></header>
+<main>
+<div id="login" class="card"><h2>Manager login</h2>
+<input id="em" type="email" placeholder="Email" autocomplete="username"><input id="pw" type="password" placeholder="Password" autocomplete="current-password">
+<p class="err" id="le"></p><button id="go" style="width:100%">Log in</button></div>
+<div id="app" style="display:none">
+ <div class="card bar">
+  <label>From<input type="date" id="f"></label><label>To<input type="date" id="t"></label>
+  <label>Staff<select id="u"><option value="">All staff</option></select></label>
+  <button id="ap">Apply</button><button class="sec" id="td">Today</button><button class="sec" id="wk">Last 7 days</button>
+  <span class="muted" id="st" style="margin-left:auto"></span>
+ </div>
+ <div class="tiles" id="tiles"></div>
+ <div class="card"><h2>Right now (today)</h2><div id="live"></div></div>
+ <div class="cols">
+  <div class="card"><h2>Staff performance</h2><div class="scroll" id="perf"></div></div>
+  <div class="card"><h2>Time by task</h2><div id="tasks"></div></div>
+ </div>
+ <div class="card"><h2>Picking report</h2><div class="scroll" id="picks"></div></div>
+ <div class="card"><h2>Download</h2><div class="bar">
+  <button id="d1">Detailed log (CSV)</button><button id="d2" class="sec">Summary by task (CSV)</button><button id="d3" class="sec">Picking report (CSV)</button></div></div>
+</div>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pad=n=>String(n).padStart(2,'0');
+const dateStr=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+const timeStr=d=>`${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+const fmtDur=ms=>{ms=Math.max(0,Math.round(ms/1000));return `${Math.floor(ms/3600)}:${pad(Math.floor(ms/60)%60)}:${pad(ms%60)}`};
+const mins=ms=>(ms/60000).toFixed(2);
+
+// ---------- calculations (pure) ----------
+function compute(recs,now){
+  const closed=recs.filter(r=>r.end_at&&r.task!=='End of Day').map(r=>({...r,ms:new Date(r.end_at)-new Date(r.start_at)}));
+  const pickMap={};
+  closed.filter(r=>r.task==='Picking').forEach(r=>{
+    const k=[r.date,r.user_name,r.pick].join('\u0001');
+    const x=pickMap[k]=pickMap[k]||{date:r.date,user:r.user_name,pick:r.pick,ms:0,first:r.start_at};
+    x.ms+=r.ms;if(r.start_at<x.first)x.first=r.start_at});
+  const picks=Object.values(pickMap).sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:a.user<b.user?-1:a.user>b.user?1:a.first<b.first?-1:1);
+  const staff={};
+  const S=u=>staff[u]=staff[u]||{user:u,picks:0,pickMs:0,logMs:0};
+  closed.forEach(r=>{S(r.user_name).logMs+=r.ms});
+  picks.forEach(p=>{const s=S(p.user);s.picks++;s.pickMs+=p.ms});
+  const staffRows=Object.values(staff).map(s=>({...s,avg:s.picks?s.pickMs/s.picks:0})).sort((a,b)=>b.picks-a.picks||(a.user<b.user?-1:1));
+  const taskMs={};closed.forEach(r=>taskMs[r.task]=(taskMs[r.task]||0)+r.ms);
+  const taskRows=Object.entries(taskMs).sort((a,b)=>b[1]-a[1]);
+  const totalPickMs=picks.reduce((a,p)=>a+p.ms,0);
+  const today=dateStr(now);
+  const live=recs.filter(r=>!r.end_at&&r.date===today).sort((a,b)=>a.user_name<b.user_name?-1:1);
+  return {closed,picks,staffRows,taskRows,live,
+    tiles:{picks:picks.length,avg:picks.length?totalPickMs/picks.length:0,pickHrs:totalPickMs,logged:closed.reduce((a,r)=>a+r.ms,0),staff:new Set(recs.map(r=>r.user_name)).size}};
+}
+// ---------- CSV ----------
+const q=v=>{v=String(v==null?'':v);return /[",\n\r]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
+const toCsv=rows=>rows.map(r=>r.map(q).join(',')).join('\r\n');
+function detailCsv(recs){
+  const rows=[['Date','User','Task','Pick Number','Start','End','Duration (h:mm:ss)','Minutes','Note','Record ID']];
+  recs.forEach(r=>{const s=new Date(r.start_at),e=r.end_at?new Date(r.end_at):null;
+    rows.push([r.date,r.user_name,r.task,r.pick,dateStr(s)+' '+timeStr(s),e?dateStr(e)+' '+timeStr(e):'',e?fmtDur(e-s):'',e?mins(e-s):'',r.note||'',r.id])});
+  return toCsv(rows);
+}
+function summaryCsv(c){
+  const m={};c.closed.forEach(r=>{const k=[r.date,r.user_name,r.task].join('\u0001');(m[k]=m[k]||{n:0,ms:0}).n++;m[k].ms+=r.ms});
+  const rows=[['Date','User','Task','Times selected','Total minutes','Total (h:mm:ss)']];
+  Object.keys(m).sort().forEach(k=>{const [d,u,t]=k.split('\u0001');rows.push([d,u,t,m[k].n,mins(m[k].ms),fmtDur(m[k].ms)])});
+  return toCsv(rows);
+}
+function pickCsv(c){return toCsv([['Pick Number','Staff Name','Total Mins','Date']].concat(c.picks.map(p=>[p.pick,p.user,mins(p.ms),p.date])))}
+function download(name,text){
+  const b=new Blob(['\uFEFF'+text],{type:'text/csv;charset=utf-8'});const a=document.createElement('a');
+  a.href=URL.createObjectURL(b);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1500);
+}
+
+// ---------- page ----------
+let sb=null,recs=[],comp=null;
+const CFG=window.TAV_CONFIG||{};
+async function fetchAll(from,to){
+  let all=[],off=0;
+  for(;;){
+    const {data,error}=await sb.from('records').select('*').gte('date',from).lte('date',to).order('start_at').range(off,off+999);
+    if(error)throw error;all=all.concat(data);if(data.length<1000)break;off+=1000;
+  }
+  return all;
+}
+async function load(){
+  $('#st').textContent='Loading…';
+  try{
+    const all=await fetchAll($('#f').value,$('#t').value);
+    const names=[...new Set(all.map(r=>r.user_name))].sort(),cur=$('#u').value;
+    $('#u').innerHTML='<option value="">All staff</option>'+names.map(n=>`<option ${n===cur?'selected':''}>${esc(n)}</option>`).join('');
+    recs=cur?all.filter(r=>r.user_name===cur):all;
+    comp=compute(recs,new Date());render();
+    $('#st').textContent='Updated '+timeStr(new Date()).slice(0,5)+' · '+recs.length+' records';
+  }catch(e){$('#st').innerHTML='<span class="err">Could not load: '+esc(e.message||e)+'</span>'}
+}
+function render(){
+  const t=comp.tiles;
+  $('#tiles').innerHTML=[[t.picks,'Picks completed'],[mins(t.avg)+' min','Average per pick'],[(t.pickHrs/3600000).toFixed(1)+' h','Total picking time'],[(t.logged/3600000).toFixed(1)+' h','Total time logged'],[t.staff,'Staff with records']]
+    .map(x=>`<div class="tile"><div class="v">${x[0]}</div><div class="l">${x[1]}</div></div>`).join('');
+  $('#live').innerHTML=comp.live.length?`<table><tr><th>Staff</th><th>Doing now</th><th>Since</th><th class="n">So far</th></tr>${comp.live.map(r=>`<tr><td>${esc(r.user_name)}</td><td>${esc(r.task)}${r.pick?' #'+esc(r.pick):''}</td><td>${timeStr(new Date(r.start_at))}</td><td class="n">${fmtDur(Date.now()-new Date(r.start_at))}</td></tr>`).join('')}</table>`:'<p class="muted">Nobody is on a task right now (or phones have not synced yet).</p>';
+  $('#perf').innerHTML=comp.staffRows.length?`<table><tr><th>Staff</th><th class="n">Picks</th><th class="n">Pick mins</th><th class="n">Avg mins/pick</th><th class="n">Hours logged</th></tr>${comp.staffRows.map(s=>`<tr><td>${esc(s.user)}</td><td class="n">${s.picks}</td><td class="n">${mins(s.pickMs)}</td><td class="n">${s.picks?mins(s.avg):'-'}</td><td class="n">${(s.logMs/3600000).toFixed(2)}</td></tr>`).join('')}</table>`:'<p class="muted">No data for this range.</p>';
+  const mx=comp.taskRows.length?comp.taskRows[0][1]:1;
+  $('#tasks').innerHTML=comp.taskRows.map(([n,ms])=>`<div class="barrow"><span class="nm">${esc(n)}</span><span class="b" style="width:${Math.max(2,ms/mx*60)}%"></span><span class="v">${(ms/3600000).toFixed(2)} h</span></div>`).join('')||'<p class="muted">No data for this range.</p>';
+  $('#picks').innerHTML=comp.picks.length?`<table><tr><th>Pick Number</th><th>Staff Name</th><th class="n">Total Mins</th><th>Date</th></tr>${comp.picks.map(p=>`<tr><td>${esc(p.pick)}</td><td>${esc(p.user)}</td><td class="n">${mins(p.ms)}</td><td>${p.date}</td></tr>`).join('')}</table>`:'<p class="muted">No finished picks in this range.</p>';
+}
+function showApp(){
+  $('#login').style.display='none';$('#app').style.display='';$('#out').style.display='';
+  const d=new Date();$('#t').value=dateStr(d);$('#f').value=dateStr(new Date(d-6*864e5));load();setInterval(load,60000);
+}
+function boot(){
+  if(!CFG.url||/YOUR_/.test(CFG.url+CFG.anonKey)){$('#le').textContent='Not set up yet: fill in config.js (see SETUP.md).';return}
+  sb=supabase.createClient(CFG.url,CFG.anonKey);
+  sb.auth.getSession().then(({data})=>{if(data.session)showApp()});
+  $('#go').onclick=async()=>{
+    $('#le').textContent='';
+    const {error}=await sb.auth.signInWithPassword({email:$('#em').value.trim(),password:$('#pw').value});
+    if(error)$('#le').textContent=error.message;else showApp();
+  };
+  $('#pw').onkeydown=e=>{if(e.key==='Enter')$('#go').click()};
+  $('#out').onclick=async()=>{await sb.auth.signOut();location.reload()};
+  $('#ap').onclick=load;$('#u').onchange=load;
+  $('#td').onclick=()=>{$('#f').value=$('#t').value=dateStr(new Date());load()};
+  $('#wk').onclick=()=>{const d=new Date();$('#t').value=dateStr(d);$('#f').value=dateStr(new Date(d-6*864e5));load()};
+  const rng=()=>`${$('#f').value}_${$('#t').value}`;
+  $('#d1').onclick=()=>download(`tavolino-detail-${rng()}.csv`,detailCsv(recs));
+  $('#d2').onclick=()=>download(`tavolino-summary-${rng()}.csv`,summaryCsv(comp));
+  $('#d3').onclick=()=>download(`tavolino-picking-${rng()}.csv`,pickCsv(comp));
+}
+if(typeof document!=='undefined'&&document.querySelector&&typeof supabase!=='undefined')boot();
+</script>
+</body>
+</html>

@@ -45,6 +45,7 @@ h2{font-size:18px;margin:6px 0 10px}
 <header><div class="brand"><img src="logo-long.png" alt="Tavolino"><span id="ttl"></span></div><button class="small sec" id="hbtn" style="display:none"></button></header>
 <main id="app"></main>
 <div id="modal"></div>
+<script src="config.js"></script>
 <script>
 const TASKS=["Start of day","Picking","Meeting / Training","Receiving","Meal Break","Amenities Break","Replenishing","Cleaning","Customer service","Deliveries","Stock Control","Audits","Freezer Pick","Close Down","End of Day"];
 const PICK_TASKS=["Picking"]; // tasks that require a pick number
@@ -77,6 +78,31 @@ function closeStale(userId){
     r.end=e.toISOString();r.note='Auto-closed (no End of Day)';
   });save();
 }
+
+// ---------- cloud sync (Supabase) ----------
+const CFG=window.TAV_CONFIG||{};
+const syncOn=()=>!!(CFG.url&&CFG.anonKey&&CFG.deviceKey)&&!/YOUR_/.test(CFG.url+CFG.anonKey+CFG.deviceKey);
+let syncing=false,syncMsg='';
+function setSyncMsg(m){syncMsg=m;const e=document.querySelector('#sync');if(e)e.textContent=m}
+async function syncNow(){
+  if(!syncOn()||syncing)return;
+  if(!navigator.onLine){setSyncMsg('Offline - will sync when connected');return}
+  const pending=db.records.filter(r=>r.s!==1);
+  if(!pending.length){setSyncMsg('All synced '+timeStr(new Date()).slice(0,5));return}
+  syncing=true;
+  try{
+    for(let i=0;i<pending.length;i+=200){
+      const batch=pending.slice(i,i+200);
+      const body=batch.map(r=>({id:r.id,user_id:r.userId,user_name:r.user,date:r.date,task:r.task,pick:r.pick||'',start_at:r.start,end_at:r.end,note:r.note||''}));
+      const res=await fetch(CFG.url+'/rest/v1/rpc/sync_records',{method:'POST',headers:Object.assign({'Content-Type':'application/json',apikey:CFG.anonKey},CFG.anonKey.startsWith('eyJ')?{Authorization:'Bearer '+CFG.anonKey}:{}),body:JSON.stringify({p_key:CFG.deviceKey,p_records:body})});
+      if(!res.ok)throw new Error([400,401,403].includes(res.status)?'rejected - check keys in config.js':'server error '+res.status);
+      batch.forEach((r,j)=>{if(body[j].end_at)r.s=1});save();
+    }
+    setSyncMsg('Synced '+timeStr(new Date()).slice(0,5));
+  }catch(e){setSyncMsg('Sync failed ('+(e.message||'network')+') - will retry')}
+  syncing=false;
+}
+window.addEventListener('online',syncNow);setInterval(syncNow,300000);
 
 // ---------- screens ----------
 function header(title,btnText,btnFn){
@@ -131,7 +157,8 @@ function workScreen(){
      if(t==='End of Day')cls+=' end';if(t==='Meal Break')cls+=' meal';
      return `<button class="${cls}" data-t="${i}" ${dis?'disabled':''} ${t==='Start of day'||t==='Close Down'||t==='End of Day'?'style="grid-column:span 2"':''}>${esc(t===nowTask&&PICK_TASKS.includes(t)?'Next pick (new number)':t)}</button>`}).join('')}</div>
    <div class="card" style="margin-top:14px"><h2>Today</h2><table>${st.recs.map(r=>`<tr><td>${timeStr(new Date(r.start))}</td><td>${esc(r.task)}${r.pick?' #'+esc(r.pick):''}</td><td>${r.end?fmtDur(new Date(r.end)-new Date(r.start)):'…'}</td></tr>`).join('')||'<tr><td class="muted">Nothing yet</td></tr>'}</table></div>
-   <button class="sec" style="width:100%" id="hist">View all my records</button>`;
+   <button class="sec" style="width:100%" id="hist">View all my records</button>
+   <p class="muted" id="sync" style="text-align:center;margin-top:10px">${esc(syncMsg)}</p>`;
   $('#hist').onclick=historyScreen;
   document.querySelectorAll('.grid button').forEach(b=>b.onclick=()=>chooseTask(TASKS[b.dataset.t]));
   stopTick();if(o){const s=new Date(o.start);const f=()=>{const e=$('#tm');if(e)e.textContent=fmtDur(Date.now()-s)};f();tick=setInterval(f,1000)}
@@ -148,7 +175,7 @@ function startTask(task,pick){
   const now=new Date(),u=cur.id,o=openRec(u);
   if(o)o.end=now.toISOString();
   const rec={id:uid(),userId:u,user:userById(u).name,date:dateStr(now),task,pick,start:now.toISOString(),end:task==='End of Day'?now.toISOString():null,note:''};
-  db.records.push(rec);save();workScreen();
+  db.records.push(rec);save();workScreen();syncNow();
 }
 let scanStream=null,scanTimer=null;
 function stopScan(){if(scanTimer)clearInterval(scanTimer);scanTimer=null;if(scanStream)scanStream.getTracks().forEach(t=>t.stop());scanStream=null}
@@ -241,11 +268,14 @@ function adminScreen(tab){
       save();$('#msg').textContent=`Added ${add} records, skipped ${dup} duplicates${bad?`, ${bad} file(s) not recognised`:''}.`};
   }else{
     el.innerHTML=`<div class="card"><h2>Data on this phone</h2><p class="muted">${db.records.length} records, ${db.users.length} staff saved on this device.<br><span id="ps">Checking storage protection…</span></p>
+     <button class="sec" style="width:100%;margin-bottom:8px" id="sy">Sync to cloud now</button><p class="muted" id="sync"></p>
      <button style="width:100%;margin-bottom:8px" id="bk">Download full backup (.json)</button>
      <label class="muted">Restore from a backup file (adds anything missing, keeps existing data)</label><input type="file" id="rs" accept=".json"><p id="rm" class="muted"></p></div>
      <div class="card"><h2>Manager PIN</h2><input id="p" type="password" inputmode="numeric" placeholder="New manager PIN"><p class="err" id="e"></p><button style="width:100%" id="s">Change PIN</button></div>
      <div class="card"><h2>Danger zone</h2><button class="danger" style="width:100%" id="w">Delete all records on this device</button></div>`;
     try{navigator.storage.persisted().then(p=>{$('#ps').textContent=p?'Storage is protected: Android will not clear it automatically.':'Storage is not locked in. Do not clear Chrome/app data, and take a backup often.'})}catch(e){$('#ps').textContent=''}
+    setSyncMsg(syncOn()?syncMsg:'Cloud sync not set up yet (see SETUP.md)');
+    $('#sy').onclick=()=>{if(!syncOn())return setSyncMsg('Cloud sync not set up yet (see SETUP.md)');setSyncMsg('Syncing…');syncNow()};
     $('#bk').onclick=()=>download(`tavolino-backup-${dateStr(new Date())}.json`,JSON.stringify(db),'application/json');
     $('#rs').onchange=async e=>{try{const b=JSON.parse(await e.target.files[0].text());let nu=0,nr=0;
       (b.users||[]).forEach(u=>{if(!db.users.some(x=>x.id===u.id)){db.users.push(u);nu++}});
@@ -299,6 +329,7 @@ function download(name,text,mime='text/csv;charset=utf-8'){
   setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1500);
 }
 
+setTimeout(syncNow,1500);
 (function boot(){
   try{const id=localStorage.getItem('tavolino_session');
     if(db.admin&&id&&userById(id)){cur={role:'user',id};closeStale(id);return workScreen()}}catch(e){}
